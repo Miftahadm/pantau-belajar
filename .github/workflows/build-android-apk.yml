@@ -1,0 +1,108 @@
+name: Build Android APK (PantauBelajar)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 17 (Android Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies & build web bundle
+        run: |
+          npm install
+          npx vite build
+
+      - name: Install Capacitor Android & sync web assets
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npx cap add android
+          npx cap sync android
+
+      - name: Add Android Camera permissions to AndroidManifest.xml
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <application|' "$MANIFEST"
+          fi
+
+      - name: Enable WebView camera permission grant in MainActivity
+        run: |
+          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
+          cat << 'EOF' > "$MAIN_ACT"
+          package id.pantaubelajar.app;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            private static final int CAMERA_PERMISSION_CODE = 1001;
+
+            @Override
+            protected void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                  != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(
+                  this,
+                  new String[]{Manifest.permission.CAMERA},
+                  CAMERA_PERMISSION_CODE
+                );
+              }
+            }
+
+            @Override
+            public void onStart() {
+              super.onStart();
+              if (this.bridge != null && this.bridge.getWebView() != null) {
+                this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {
+                  @Override
+                  public void onPermissionRequest(final PermissionRequest request) {
+                    runOnUiThread(() -> request.grant(request.getResources()));
+                  }
+                });
+              }
+            }
+          }
+          EOF
+
+      - name: Compile Android Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Rename APK output
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk pantaubelajar-android.apk
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pantaubelajar-android-apk
+          path: pantaubelajar-android.apk
+          retention-days: 30
